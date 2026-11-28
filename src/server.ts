@@ -1,13 +1,5 @@
 export { };
 
-type AppConfig = {
-    access_key?: string;
-    unsplash_collection?: string;
-    unsplash_query?: string;
-    refresh_hour_utc?: number;
-    refresh_minute_utc?: number;
-};
-
 type CachedImage = {
     url: string;
     author: string;
@@ -19,14 +11,14 @@ const desktopImageWidth = 1920;
 const desktopImageHeight = 1080;
 const imageCacheControl = "public, max-age=86400, stale-while-revalidate=604800";
 
-const port = 3000;
-const statePath = "/data/current-image.json";
-const optionsPath = "/data/options.json";
+const port = Number(Bun.env.PORT) || 3000;
+const statePath = Bun.env.STATE_PATH?.trim() || "./data/current-image.json";
+const refreshHourUtc = Number.parseInt(Bun.env.REFRESH_HOUR_UTC ?? "0", 10) || 0;
+const refreshMinuteUtc = Number.parseInt(Bun.env.REFRESH_MINUTE_UTC ?? "0", 10) || 0;
 
 let currentImage: CachedImage | null = null;
 let refreshTimer: Timer | null = null;
 let refreshInFlight: Promise<void> | null = null;
-let activeConfig: AppConfig = {};
 
 async function readJsonFile<T>(path: string): Promise<T | null> {
     try {
@@ -36,23 +28,14 @@ async function readJsonFile<T>(path: string): Promise<T | null> {
     }
 }
 
-async function loadConfig(): Promise<AppConfig> {
-    const config = await readJsonFile<AppConfig>(optionsPath);
-    return config ?? {};
-}
-
-function sanitizeValue(value: string): string {
-    return value.trim();
-}
-
-function buildUnsplashUrl(config: AppConfig): string {
-    const accessKey = sanitizeValue(config.access_key ?? Bun.env.UNSPLASH_ACCESS_KEY ?? "");
+function buildUnsplashUrl(): string {
+    const accessKey = Bun.env.UNSPLASH_ACCESS_KEY?.trim() ?? "";
     if (!accessKey) {
-        throw new Error("Missing Unsplash access key. Set add-on option access_key or UNSPLASH_ACCESS_KEY.");
+        throw new Error("Missing UNSPLASH_ACCESS_KEY environment variable.");
     }
 
-    const query = sanitizeValue(config.unsplash_query ?? "nature") || "nature";
-    const collection = sanitizeValue(config.unsplash_collection ?? "");
+    const query = Bun.env.UNSPLASH_QUERY?.trim() || "nature";
+    const collection = Bun.env.UNSPLASH_COLLECTION?.trim() ?? "";
     const searchParams = new URLSearchParams({
         client_id: accessKey,
         query,
@@ -79,7 +62,7 @@ function buildDesktopImageUrl(sourceUrl: string): string {
 }
 
 async function fetchFreshImage(source: CachedImage["source"]): Promise<CachedImage> {
-    const response = await fetch(buildUnsplashUrl(activeConfig), {
+    const response = await fetch(buildUnsplashUrl(), {
         headers: {
             Accept: "application/json",
             "User-Agent": "oma-image-provider",
@@ -130,21 +113,20 @@ function cacheHeaders(): HeadersInit {
     };
 }
 
-async function scheduleNextRefresh(): Promise<void> {
+function scheduleNextRefresh(): void {
     if (refreshTimer) {
         clearTimeout(refreshTimer);
     }
 
-    const config = await loadConfig();
-    const hourUtc = config.refresh_hour_utc ?? 0;
-    const minuteUtc = config.refresh_minute_utc ?? 0;
-    const delay = nextRefreshDelayMs(hourUtc, minuteUtc);
+    const delay = nextRefreshDelayMs(refreshHourUtc, refreshMinuteUtc);
 
     refreshTimer = setTimeout(async () => {
         try {
             await refreshImage("scheduled");
+        } catch (error) {
+            console.error("Scheduled image refresh failed:", error);
         } finally {
-            await scheduleNextRefresh();
+            scheduleNextRefresh();
         }
     }, delay);
 }
@@ -231,8 +213,11 @@ const server = Bun.serve({
     },
 });
 
-activeConfig = await loadConfig();
-await refreshImage("startup");
-await scheduleNextRefresh();
+try {
+    await refreshImage("startup");
+} catch (error) {
+    console.error("Initial image refresh failed:", error);
+}
+scheduleNextRefresh();
 
 console.log(`OMA Image Provider running on http://0.0.0.0:${server.port}`);
